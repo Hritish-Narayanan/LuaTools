@@ -275,10 +275,16 @@ public class SteamService(SettingsService settings)
         return null;
     }
 
-    /// <summary>Registry values vary (forward vs back slashes, casing). Canonicalize to a Windows path.</summary>
+    /// <summary>Canonicalize a Steam path for the current OS.</summary>
     private static string Normalize(string path)
     {
-        try { return Path.GetFullPath(path.Trim().Replace('/', '\\')); }
-        catch { return path.Trim().Replace('/', '\\'); }
+        string p = path.Trim();
+        if (OperatingSystem.IsMacOS())
+        {
+            try { return Path.GetFullPath(p); }
+            catch { return p; }
+        }
+        try { return Path.GetFullPath(p.Replace('/', '\\')); }
+        catch { return p.Replace('/', '\\'); }
     }
 }

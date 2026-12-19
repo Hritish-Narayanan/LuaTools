@@ -13,6 +13,7 @@ public static class ProtocolService
 
     public static void Register()
     {
+        if (!OperatingSystem.IsWindows()) return;
         try
         {
             string exePath = Environment.ProcessPath ?? "";
