@@ -18,8 +18,8 @@ public class SteamService(SettingsService settings)
         (RegistryHive.LocalMachine, RegistryView.Registry64, @"SOFTWARE\Valve\Steam", "InstallPath"),
     ];
 
-    /// <summary>Steam path detected from the registry (confirmed via steam.exe), or null.</summary>
-    public string? AutoDetectedPath => DetectFromRegistry();
+    /// <summary>Steam path detected from the registry / OS defaults (confirmed via steam executable), or null.</summary>
+    public string? AutoDetectedPath => Detect();
 
     /// <summary>The effective path: user override if set, otherwise the auto-detected one.</summary>
     public string? EffectivePath
@@ -52,6 +52,17 @@ public class SteamService(SettingsService settings)
     {
         get
         {
+            if (OperatingSystem.IsMacOS())
+            {
+                try
+                {
+                    string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "Steam", "config", "config.vdf");
+                    if (!File.Exists(path)) return null;
+                    var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(path), "\"language\"\\s*\"([^\"]+)\"");
+                    return m.Success ? m.Groups[1].Value.Trim().ToLowerInvariant() : null;
+                }
+                catch { return null; }
+            }
             try
             {
                 using var key = RegistryKey
@@ -66,9 +77,15 @@ public class SteamService(SettingsService settings)
     }
 
     /// <summary>True when the effective path exists and contains steam.exe.</summary>
-    public bool IsValid => EffectivePath is not null && File.Exists(SteamExePathFor(EffectivePath));
+    public bool IsValid => EffectivePath is { } p &&
+        (OperatingSystem.IsMacOS()
+            ? Directory.Exists(Path.Combine(p, "steamapps"))
+            : File.Exists(SteamExePathFor(p)));
 
-    public static string SteamExePathFor(string steamPath) => Path.Combine(steamPath, "steam.exe");
+    public static string SteamExePathFor(string steamPath) =>
+        OperatingSystem.IsMacOS()
+            ? Path.Combine(steamPath, "Steam.AppBundle", "Steam", "Contents", "MacOS", "steam_osx")
+            : Path.Combine(steamPath, "steam.exe");
 
     /// <summary>Full path to config\stplug-in, or null if Steam isn't located.</summary>
     public string? StPlugInDir =>
@@ -106,9 +123,16 @@ public class SteamService(SettingsService settings)
     public static void OpenUrl(string url) =>
         Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 
-    /// <summary>Open Explorer with the given file selected.</summary>
-    public static void RevealInExplorer(string filePath) =>
+    /// <summary>Open Explorer/Finder with the given file selected.</summary>
+    public static void RevealInExplorer(string filePath)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            Process.Start(new ProcessStartInfo("open", $"-R \"{filePath}\"") { UseShellExecute = true });
+            return;
+        }
         Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
+    }
 
     /// <summary>
     /// Show a path in Explorer, picking the right gesture for what it is: a file gets selected inside
@@ -161,11 +185,17 @@ public class SteamService(SettingsService settings)
 
     public void StopSteam()
     {
-        foreach (var proc in Process.GetProcessesByName("steam"))
+        var names = OperatingSystem.IsMacOS()
+            ? new[] { "steam", "steam_osx", "Steam" }
+            : new[] { "steam" };
+        foreach (var name in names)
         {
-            try { proc.Kill(entireProcessTree: true); proc.WaitForExit(8000); }
-            catch { /* already gone / access denied */ }
-            finally { proc.Dispose(); }
+            foreach (var proc in Process.GetProcessesByName(name))
+            {
+                try { proc.Kill(entireProcessTree: true); proc.WaitForExit(8000); }
+                catch { /* already gone / access denied */ }
+                finally { proc.Dispose(); }
+            }
         }
     }
 
@@ -196,6 +226,32 @@ public class SteamService(SettingsService settings)
     {
         StopSteam();
         return StartSteam();
+    }
+
+    private static string? Detect()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            foreach (string candidate in MacCandidates())
+            {
+                try
+                {
+                    string path = Normalize(candidate);
+                    if (Directory.Exists(Path.Combine(path, "steamapps"))) return path;
+                }
+                catch { /* ignore */ }
+            }
+            return null;
+        }
+        return DetectFromRegistry();
+    }
+
+    private static IEnumerable<string> MacCandidates()
+    {
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "Steam");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "Steam", "Steam.AppBundle", "Steam", "Contents", "MacOS");
+        // Common shared location
+        yield return "/Users/Shared/Steam";
     }
 
     private static string? DetectFromRegistry()
